@@ -17,10 +17,15 @@ import { SheetPreview } from "@/components/print/sheet-preview"
 import { OrdonnanceSheet } from "@/components/print/documents/ordonnance-sheet"
 import { calcAge } from "@/lib/utils"
 import { createVersement, type VersementFormData } from "@/actions/versements"
-import { getPatientInfo, updatePatient } from "@/actions/patients"
+import {
+  getPatientInfo, updatePatient, type HistoriqueConsultation,
+} from "@/actions/patients"
+import { PatientHistoriquePanel, usePatientHistorique } from "@/components/rdv/patient-history"
 import { toast } from "sonner"
 import { useRouter } from "next/navigation"
-import { Clock, Stethoscope, Trash2, User, Printer, Pencil } from "lucide-react"
+import {
+  Clock, Stethoscope, Trash2, User, Printer, Pencil, FolderOpen, FileText, History,
+} from "lucide-react"
 import { formatDate } from "@/lib/utils"
 import { statutColor } from "@/lib/rdv-status"
 import { Button } from "@/components/ui/button"
@@ -307,12 +312,35 @@ function ConsultationModal({
   const [diagnostic, setDiagnostic] = useState("")
   const [ordonnance, setOrdonnance] = useState("")
   const [notesMedicales, setNotesMedicales] = useState("")
+  /** Colonne de droite : aperçu A5 de l'ordonnance, ou dossier du patient. */
+  const [panneau, setPanneau] = useState<"apercu" | "dossier">("apercu")
   const nom = rdv.patient ? `${rdv.patient.prenom} ${rdv.patient.nom}` : rdv.patientNomLibre ?? "—"
+
+  // Dossier chargé dès l'ouverture : on sait tout de suite si le patient revient.
+  const histo = usePatientHistorique(rdv.patient?.id)
+  const anterieures = histo.data?.consultations ?? []
+  const derniere = anterieures[0] ?? null
+  const nbCR = histo.data?.comptesRendus.length ?? 0
+  const nbCert = histo.data?.certificats.length ?? 0
+
+  function compte(n: number, singulier: string, pluriel: string) {
+    return `${n} ${n > 1 ? pluriel : singulier}`
+  }
 
   function handleServiceChange(id: string) {
     setServiceId(id)
     const svc = services.find((s) => s.id === id)
     if (svc) { setPrixStandard(svc.prixStandard); setPrixFinal(svc.prixStandard) }
+  }
+
+  /** Recopie une ancienne ordonnance dans le formulaire, et le service associé. */
+  function reutiliser(c: HistoriqueConsultation) {
+    if (c.ordonnance) setOrdonnance(c.ordonnance)
+    if (!serviceId && c.serviceId && services.some((s) => s.id === c.serviceId)) {
+      handleServiceChange(c.serviceId)
+    }
+    setPanneau("apercu")
+    toast.success(`Ordonnance du ${formatDate(c.date)} reprise`)
   }
 
   function handleSubmit(e: React.FormEvent) {
@@ -332,10 +360,44 @@ function ConsultationModal({
         <span className="text-muted-foreground">Patient : </span>
         <span className="font-medium">{nom}</span>
       </div>
+
+      {/* Patient déjà connu : raccourci vers son dossier et sa dernière ordonnance */}
+      {histo.total > 0 && (
+        <div className="rounded-md border border-blue-200 bg-blue-50 px-3 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="flex items-center gap-1.5 text-sm font-medium text-blue-900">
+                <History className="h-3.5 w-3.5 shrink-0" />
+                Patient déjà suivi au cabinet
+              </p>
+              <p className="mt-0.5 text-xs text-blue-800">
+                {[
+                  anterieures.length > 0 ? compte(anterieures.length, "consultation", "consultations") : null,
+                  nbCR > 0 ? compte(nbCR, "compte rendu", "comptes rendus") : null,
+                  nbCert > 0 ? compte(nbCert, "certificat", "certificats") : null,
+                  derniere ? `dernière visite le ${formatDate(derniere.date)}` : null,
+                ].filter(Boolean).join(" · ")}
+              </p>
+            </div>
+            <div className="flex shrink-0 flex-wrap gap-2">
+              {derniere?.ordonnance && (
+                <Button type="button" size="sm" variant="outline" onClick={() => reutiliser(derniere)}>
+                  Reprendre l&apos;ordonnance
+                </Button>
+              )}
+              <Button type="button" size="sm" onClick={() => setPanneau("dossier")}>
+                <FolderOpen className="mr-1.5 h-3.5 w-3.5" />
+                Voir le dossier
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="grid grid-cols-2 gap-3">
         <div className="space-y-1.5">
           <Label>Service</Label>
-          <Select onValueChange={handleServiceChange}>
+          <Select value={serviceId ?? ""} onValueChange={handleServiceChange}>
             <SelectTrigger><SelectValue placeholder="Choisir…" /></SelectTrigger>
             <SelectContent>{services.map((s) => <SelectItem key={s.id} value={s.id}>{s.nom}</SelectItem>)}</SelectContent>
           </Select>
@@ -381,24 +443,63 @@ function ConsultationModal({
       </div>
     </form>
 
-    {/* Aperçu de l'ordonnance, mis à jour à la frappe */}
+    {/* Colonne de droite : aperçu A5 ou dossier du patient */}
     <div className="lg:sticky lg:top-0 lg:self-start">
-      <p className="mb-2 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
-        Aperçu de l&apos;ordonnance
-      </p>
-      <div className="rounded-lg bg-neutral-200 p-3">
-        <SheetPreview>
-          <OrdonnanceSheet
-            data={{
-              date: today,
-              patientNom: rdv.patient?.nom ?? splitName(rdv.patientNomLibre).nom,
-              patientPrenom: rdv.patient?.prenom ?? splitName(rdv.patientNomLibre).prenom,
-              age: calcAge(rdv.patient?.dateNaissance) ?? rdv.age,
-              ordonnance,
-            }}
-          />
-        </SheetPreview>
+      <div className="mb-2 flex items-center gap-1">
+        {([
+          { id: "apercu", label: "Aperçu de l'ordonnance", icon: FileText, n: 0 },
+          { id: "dossier", label: "Dossier du patient", icon: FolderOpen, n: histo.total },
+        ] as { id: "apercu" | "dossier"; label: string; icon: React.ElementType; n: number }[]).map((t) => {
+          const Icon = t.icon
+          const actif = panneau === t.id
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setPanneau(t.id)}
+              className={`flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 text-xs transition-colors ${
+                actif
+                  ? "border-foreground bg-foreground text-background"
+                  : "border-border text-muted-foreground hover:bg-muted hover:text-foreground"
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {t.label}
+              {t.n > 0 && (
+                <span className={`rounded-full px-1.5 text-[10px] font-semibold ${actif ? "bg-background/20" : "bg-muted"}`}>
+                  {t.n}
+                </span>
+              )}
+            </button>
+          )
+        })}
       </div>
+
+      {panneau === "apercu" ? (
+        <div className="rounded-lg bg-neutral-200 p-3">
+          <SheetPreview>
+            <OrdonnanceSheet
+              data={{
+                date: today,
+                patientNom: rdv.patient?.nom ?? splitName(rdv.patientNomLibre).nom,
+                patientPrenom: rdv.patient?.prenom ?? splitName(rdv.patientNomLibre).prenom,
+                age: calcAge(rdv.patient?.dateNaissance) ?? rdv.age,
+                ordonnance,
+              }}
+            />
+          </SheetPreview>
+        </div>
+      ) : (
+        <div className="max-h-[70vh] overflow-y-auto pr-0.5">
+          <PatientHistoriquePanel
+            data={histo.data}
+            loading={histo.loading}
+            error={histo.error}
+            onRecharger={histo.recharger}
+            onReutiliserOrdonnance={reutiliser}
+          />
+        </div>
+      )}
     </div>
     </div>
   )
@@ -512,6 +613,12 @@ function CardDetailModal({ rdv, onClose, onSaved, onLarge }: {
   } | null>(null)
   const [editionOrdonnance, setEditionOrdonnance] = useState(false)
   const [texteOrdonnance, setTexteOrdonnance] = useState("")
+  /** Dossier du patient — chargé seulement quand le médecin l'ouvre. */
+  const [dossierOuvert, setDossierOuvert] = useState(false)
+  const histo = usePatientHistorique(
+    dossierOuvert ? rdv.patient?.id : null,
+    consultation?.id
+  )
 
   useEffect(() => {
     if (rdv.statut !== "en_consultation" && rdv.statut !== "effectue") return
@@ -521,10 +628,10 @@ function CardDetailModal({ rdv, onClose, onSaved, onLarge }: {
     })
   }, [rdv.id, rdv.statut])
 
-  // L'aperçu A5 a besoin de place : on élargit la fenêtre pendant l'édition.
+  // L'aperçu A5 et le dossier ont besoin de place : on élargit la fenêtre.
   useEffect(() => {
-    onLarge(editionOrdonnance)
-  }, [editionOrdonnance, onLarge])
+    onLarge(editionOrdonnance || dossierOuvert)
+  }, [editionOrdonnance, dossierOuvert, onLarge])
 
   async function enregistrerOrdonnance() {
     if (!consultation) return
@@ -621,6 +728,49 @@ function CardDetailModal({ rdv, onClose, onSaved, onLarge }: {
         <span className="text-xs text-muted-foreground">·</span>
         <span className="text-xs text-muted-foreground">{rdv.heure.slice(0, 5)} · {rdv.date}</span>
       </div>
+
+      {/* Dossier du patient : consultations passées, comptes rendus, certificats */}
+      {rdv.patient?.id && (
+        <div className="space-y-3">
+          <button
+            type="button"
+            onClick={() => setDossierOuvert((o) => !o)}
+            className="flex w-full items-center justify-between gap-2 rounded-md border border-border px-3 py-2 text-left transition-colors hover:bg-accent/50"
+          >
+            <span className="flex items-center gap-2 text-sm font-medium">
+              <FolderOpen className="h-4 w-4 text-muted-foreground" />
+              Dossier du patient
+              {dossierOuvert && histo.total > 0 && (
+                <span className="rounded-full bg-muted px-1.5 text-[10px] font-semibold">
+                  {histo.total}
+                </span>
+              )}
+            </span>
+            <span className="text-xs text-muted-foreground">
+              {dossierOuvert ? "Masquer" : "Afficher"}
+            </span>
+          </button>
+
+          {dossierOuvert && (
+            <div className="max-h-[60vh] overflow-y-auto pr-0.5">
+              <PatientHistoriquePanel
+                data={histo.data}
+                loading={histo.loading}
+                error={histo.error}
+                onRecharger={histo.recharger}
+                onReutiliserOrdonnance={
+                  consultation && editionOrdonnance
+                    ? (c) => {
+                        if (c.ordonnance) setTexteOrdonnance(c.ordonnance)
+                        toast.success(`Ordonnance du ${formatDate(c.date)} reprise`)
+                      }
+                    : undefined
+                }
+              />
+            </div>
+          )}
+        </div>
+      )}
 
       {/* RDV edit (confirmé or arrivé without patient) */}
       {isRdvEditable && (
