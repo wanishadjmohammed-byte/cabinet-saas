@@ -1,8 +1,11 @@
 "use client"
 
-import { useState, useTransition } from "react"
+import { useCallback, useState, useTransition } from "react"
 import { useRouter } from "next/navigation"
-import { createCout, deleteCout, type CoutFormData } from "@/actions/couts"
+import {
+  createCout, deleteCout, getCoutsPage,
+  type CoutFormData, type CoutRow,
+} from "@/actions/couts"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -10,26 +13,65 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
+import { LoadMore } from "@/components/ui/load-more"
+import { PAGE_SIZE } from "@/lib/pagination"
 import { formatCurrency, formatDate, today, CATEGORIES_COUT } from "@/lib/utils"
 import type { Role } from "@/lib/auth/guard"
 import { Trash2, TrendingDown } from "lucide-react"
 import { toast } from "sonner"
 
-type Cout = { id: string; date: string; categorie: string; description: string
-  montant: number; nature: string; recurrence: string }
+const EMPTY_FORM = (): CoutFormData => ({
+  date: today(), categorie: "autre", description: "", montant: 0,
+  nature: "variable", recurrence: "ponctuel", notes: null,
+})
 
-export function CoutsClient({ couts, role }: { couts: Cout[]; role: Role }) {
+export function CoutsClient({
+  couts: initialCouts, total: initialTotal, totalFixe: initialFixe,
+  totalVariable: initialVariable, role,
+}: {
+  couts: CoutRow[]
+  total: number
+  /** Totaux calculés en base sur toutes les dépenses, pas sur la page affichée. */
+  totalFixe: number
+  totalVariable: number
+  role: Role
+}) {
   const router = useRouter()
   const [isPending, startTransition] = useTransition()
   const [deletingId, setDeletingId] = useState<string | null>(null)
   // La suppression est réservée à l'admin côté serveur : on n'affiche pas un bouton voué à échouer.
   const peutSupprimer = role === "admin"
-  const [form, setForm] = useState<CoutFormData>({
-    date: today(), categorie: "autre", description: "", montant: 0, nature: "variable", recurrence: "ponctuel", notes: null,
-  })
+  const [form, setForm] = useState<CoutFormData>(EMPTY_FORM)
 
-  const totalFixe = couts.filter((c) => c.nature === "fixe").reduce((s, c) => s + c.montant, 0)
-  const totalVar = couts.filter((c) => c.nature === "variable").reduce((s, c) => s + c.montant, 0)
+  const [couts, setCouts] = useState<CoutRow[]>(initialCouts)
+  const [total, setTotal] = useState(initialTotal)
+  const [totalFixe, setTotalFixe] = useState(initialFixe)
+  const [totalVar, setTotalVar] = useState(initialVariable)
+  const [chargement, setChargement] = useState(false)
+
+  // Les props ne servent qu'à l'amorçage : après le premier rendu, la liste est
+  // pilotée côté client. Se resynchroniser sur `initialCouts` replierait la
+  // liste à 25 lignes à chaque router.refresh().
+  const charger = useCallback(async (offset: number, limit: number, append: boolean) => {
+    setChargement(true)
+    try {
+      const page = await getCoutsPage({ offset, limit })
+      setCouts((prev) => (append ? [...prev, ...page.rows] : page.rows))
+      setTotal(page.total)
+      setTotalFixe(page.totalFixe)
+      setTotalVar(page.totalVariable)
+    } catch {
+      toast.error("Impossible de charger les dépenses")
+    } finally {
+      setChargement(false)
+    }
+  }, [])
+
+  /** Recharge les lignes déjà affichées, pour ne pas replier la liste. */
+  const recharger = useCallback(
+    () => charger(0, Math.min(200, Math.max(PAGE_SIZE, couts.length)), false),
+    [charger, couts.length]
+  )
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -38,7 +80,8 @@ export function CoutsClient({ couts, role }: { couts: Cout[]; role: Role }) {
       try {
         await createCout(form)
         toast.success("Coût enregistré")
-        setForm({ date: today(), categorie: "autre", description: "", montant: 0, nature: "variable", recurrence: "ponctuel", notes: null })
+        setForm(EMPTY_FORM())
+        await recharger()
         router.refresh()
       } catch (err: unknown) { toast.error(err instanceof Error ? err.message : "Erreur") }
     })
@@ -50,6 +93,7 @@ export function CoutsClient({ couts, role }: { couts: Cout[]; role: Role }) {
       try {
         await deleteCout(id)
         toast.success("Dépense supprimée")
+        await recharger()
         router.refresh()
       } catch {
         toast.error("Suppression impossible — réservée à l'administrateur")
@@ -160,6 +204,15 @@ export function CoutsClient({ couts, role }: { couts: Cout[]; role: Role }) {
               </TableBody>
             </Table>
           </div>
+
+          <LoadMore
+            affiches={couts.length}
+            total={total}
+            chargement={chargement}
+            libelle="dépenses"
+            pas={PAGE_SIZE}
+            onPlus={() => charger(couts.length, PAGE_SIZE, true)}
+          />
         </div>
       </div>
     </div>

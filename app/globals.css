@@ -218,3 +218,63 @@
   .border-partiel\/20 { border-color: hsl(var(--partiel) / 0.2); }
   .border-impaye\/20 { border-color: hsl(var(--impaye) / 0.2); }
 }
+
+/* ── Impression directe d'un aperçu intégré ─────────────────────────────────
+   Permet d'imprimer une feuille affichée dans l'application (l'ordonnance en
+   cours de saisie, par exemple) sans passer par une page /print/... et donc
+   sans enregistrer le document d'abord. Voir `usePrintSheet`. */
+
+#print-portal {
+  display: none;
+}
+
+@media print {
+  html.printing-sheet,
+  html.printing-sheet body {
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #fff !important;
+  }
+
+  /* On masque toute l'application — y compris les boîtes de dialogue, que Radix
+     monte en enfants de <body> — et on ne laisse que la feuille clonée. */
+  html.printing-sheet body > *:not(#print-portal) {
+    display: none !important;
+  }
+
+  html.printing-sheet #print-portal {
+    display: block !important;
+  }
+
+  html.printing-sheet #print-portal .sheet {
+    box-shadow: none;
+    margin: 0;
+  }
+
+  /* Une fraction de mm en moins : évite qu'un arrondi ne déborde sur une 2e page. */
+  html.printing-sheet #print-portal .sheet-a5 {
+    width: 148mm;
+    height: 209.6mm;
+  }
+
+  html.printing-sheet #print-portal .sheet-a4 {
+    width: 210mm;
+    height: 296.6mm;
+  }
+
+  html.printing-sheet #print-portal .sheet-flow {
+    height: auto;
+    min-height: 0;
+  }
+
+  html.printing-sheet #print-portal .fmt-heading,
+  html.printing-sheet #print-portal .fmt-subheading,
+  html.printing-sheet #print-portal .fmt-bullet {
+    break-inside: avoid;
+  }
+
+  html.printing-sheet #print-portal .fmt-heading,
+  html.printing-sheet #print-portal .fmt-subheading {
+    break-after: avoid;
+  }
+}

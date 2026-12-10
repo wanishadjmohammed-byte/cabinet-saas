@@ -21,15 +21,9 @@ import { PdfButton } from "@/components/print/pdf-button"
 import { nomFichierSur } from "@/lib/pdf"
 import { formatDate, today, calcAge } from "@/lib/utils"
 import { Plus, Printer, Pencil, Trash2, FileCheck, Eye } from "lucide-react"
+import { PatientPicker, type PatientLite } from "@/components/patients/patient-picker"
 import { toast } from "sonner"
 
-type Patient = {
-  id: string
-  prenom: string
-  nom: string
-  telephone: string
-  dateNaissance: string | null
-}
 type Medecin = { id: string; nom: string; prenom: string }
 type PatientCertificat = { prenom: string; nom: string; dateNaissance: string | null }
 type CertificatRow = {
@@ -76,11 +70,9 @@ function addDays(dateStr: string, n: number): string {
 
 export function CertificatsClient({
   certificats,
-  patients,
   medecins,
 }: {
   certificats: CertificatRow[]
-  patients: Patient[]
   medecins: Medecin[]
 }) {
   const router = useRouter()
@@ -89,25 +81,17 @@ export function CertificatsClient({
   const [open, setOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [form, setForm] = useState<CertificatFormData>(EMPTY)
-  const [patientSearch, setPatientSearch] = useState("")
+  const [patientChoisi, setPatientChoisi] = useState<PatientLite | null>(null)
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [apercu, setApercu] = useState<CertificatRow | null>(null)
   const apercuRef = useRef<HTMLDivElement>(null)
 
-  const filteredPats = patients
-    .filter((p) => {
-      const q = patientSearch.toLowerCase()
-      return p.nom.toLowerCase().includes(q) || p.prenom.toLowerCase().includes(q)
-    })
-    .slice(0, 5)
-
-  const patientChoisi = patients.find((p) => p.id === form.patientId) ?? null
   const estReprise = form.nature === "reprise"
 
   function openCreate() {
     setEditingId(null)
     setForm({ ...EMPTY, date: today(), dateDebut: today(), dateFin: today() })
-    setPatientSearch("")
+    setPatientChoisi(null)
     setOpen(true)
   }
 
@@ -123,7 +107,13 @@ export function CertificatsClient({
       dateReprise: c.dateReprise,
       medecinId: c.medecinId,
     })
-    setPatientSearch(c.patient ? `${c.patient.prenom} ${c.patient.nom}` : "")
+    // La ligne ne porte pas le téléphone : la pastille affiche juste le nom.
+    setPatientChoisi(
+      c.patient
+        ? { id: c.patientId, prenom: c.patient.prenom, nom: c.patient.nom,
+            telephone: "", dateNaissance: c.patient.dateNaissance, sexe: null }
+        : null
+    )
     setOpen(true)
   }
 
@@ -338,34 +328,11 @@ export function CertificatsClient({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1.5">
                   <Label>Patient *</Label>
-                  <div className="relative">
-                    <Input
-                      placeholder="Rechercher un patient…"
-                      value={patientSearch}
-                      onChange={(e) => {
-                        setPatientSearch(e.target.value)
-                        setForm((f) => ({ ...f, patientId: "" }))
-                      }}
-                    />
-                    {patientSearch && !form.patientId && filteredPats.length > 0 && (
-                      <div className="absolute top-full left-0 right-0 z-20 mt-1 bg-card border border-border rounded-md shadow-lg overflow-hidden">
-                        {filteredPats.map((p) => (
-                          <button
-                            key={p.id}
-                            type="button"
-                            className="w-full text-left px-3 py-2 text-sm hover:bg-accent"
-                            onClick={() => {
-                              setForm((f) => ({ ...f, patientId: p.id }))
-                              setPatientSearch(`${p.prenom} ${p.nom}`)
-                            }}
-                          >
-                            {p.prenom} {p.nom}{" "}
-                            <span className="text-muted-foreground text-xs">· {p.telephone}</span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
+                  <PatientPicker
+                    value={patientChoisi}
+                    onSelect={(p) => { setPatientChoisi(p); setForm((f) => ({ ...f, patientId: p.id })) }}
+                    onClear={() => { setPatientChoisi(null); setForm((f) => ({ ...f, patientId: "" })) }}
+                  />
                 </div>
 
                 <div className="space-y-1.5">

@@ -2,10 +2,11 @@
 
 import { db } from "@/lib/db"
 import { versements } from "@/lib/db/schema"
-import { eq, desc } from "drizzle-orm"
+import { eq, desc, sql, count } from "drizzle-orm"
 import { nextRef } from "@/lib/db/nextRef"
 import { requireUser, requireRole } from "@/lib/auth/guard"
 import { revalidatePath } from "next/cache"
+import { clampLimit, clampOffset, type Page } from "@/lib/pagination"
 import { z } from "zod"
 
 const versementSchema = z.object({
@@ -29,6 +30,55 @@ export async function getVersements(limit = 100) {
     })
   } catch {
     return []
+  }
+}
+
+/**
+ * Une tranche de la liste des versements. `totalEncaisse` et `totalJour` sont
+ * sommés en SQL sur toute la table : l'en-tête annonçait auparavant le total
+ * des 100 derniers versements chargés comme s'il s'agissait du total encaissé.
+ */
+export async function getVersementsPage(opts?: {
+  limit?: number
+  offset?: number
+  /** Jour pour le total « encaissé aujourd'hui », au format YYYY-MM-DD. */
+  jour?: string
+}): Promise<
+  Page<Awaited<ReturnType<typeof getVersements>>[number]> & {
+    totalEncaisse: number
+    totalJour: number
+  }
+> {
+  try {
+    await requireUser()
+    const limit = clampLimit(opts?.limit)
+    const offset = clampOffset(opts?.offset)
+    const jour = opts?.jour ?? new Date().toISOString().slice(0, 10)
+
+    const [rows, [agg]] = await Promise.all([
+      db.query.versements.findMany({
+        with: { patient: true },
+        orderBy: desc(versements.createdAt),
+        limit,
+        offset,
+      }),
+      db
+        .select({
+          n: count(),
+          total: sql<number>`coalesce(sum(${versements.montant}), 0)::int`,
+          jour: sql<number>`coalesce(sum(case when ${versements.date} = ${jour} then ${versements.montant} else 0 end), 0)::int`,
+        })
+        .from(versements),
+    ])
+
+    return {
+      rows,
+      total: Number(agg?.n ?? 0),
+      totalEncaisse: Number(agg?.total ?? 0),
+      totalJour: Number(agg?.jour ?? 0),
+    }
+  } catch {
+    return { rows: [], total: 0, totalEncaisse: 0, totalJour: 0 }
   }
 }
 

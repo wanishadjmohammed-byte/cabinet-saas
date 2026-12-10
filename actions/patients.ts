@@ -4,10 +4,11 @@ import { db } from "@/lib/db"
 import {
   patients, consultations, versements, comptesRendus, certificats,
 } from "@/lib/db/schema"
-import { eq, desc, ilike, or } from "drizzle-orm"
+import { eq, desc, ilike, or, sql, count } from "drizzle-orm"
 import { nextRef } from "@/lib/db/nextRef"
 import { requireUser, requireRole, canEditMedical } from "@/lib/auth/guard"
 import { revalidatePath } from "next/cache"
+import { clampLimit, clampOffset, type Page } from "@/lib/pagination"
 import { z } from "zod"
 
 const patientSchema = z.object({
@@ -200,27 +201,207 @@ export async function getPatientById(id: string) {
   })
 }
 
-export async function getPatientsWithPayment() {
+// ─── Liste paginée ────────────────────────────────────────────────────────────
+
+export type PatientListRow = {
+  id: string
+  ref: string
+  nom: string
+  prenom: string
+  telephone: string
+  dateNaissance: string | null
+  sexe: "H" | "F" | null
+  pathologie: string | null
+  notesMedicales: string | null
+  montantDu: number
+  totalVerse: number
+  restant: number
+  pct: number
+  statut: "paye" | "partiel" | "impaye"
+}
+
+/**
+ * Une tranche de la liste des patients, avec leur situation de paiement.
+ *
+ * Les totaux sont agrégés en SQL pour les seules lignes renvoyées : l'ancienne
+ * version chargeait tous les patients, toutes les consultations et tous les
+ * versements pour les recouper en mémoire (coût produit patients × consultations).
+ * `total` compte les patients correspondant à la recherche, pas la page.
+ */
+export async function getPatientsPage(opts?: {
+  limit?: number
+  offset?: number
+  search?: string
+}): Promise<Page<PatientListRow>> {
   try {
-    const [all, allConsults, allVers] = await Promise.all([
-      db.query.patients.findMany({ orderBy: desc(patients.createdAt) }),
-      db.query.consultations.findMany(),
-      db.query.versements.findMany(),
+    // Action appelable depuis le navigateur : on revérifie la session ici, en
+    // plus du middleware. Une erreur d'auth retombe sur une liste vide.
+    await requireUser()
+    const limit = clampLimit(opts?.limit)
+    const offset = clampOffset(opts?.offset)
+    const q = opts?.search?.trim()
+
+    const filtre = q
+      ? or(
+          ilike(patients.nom, `%${q}%`),
+          ilike(patients.prenom, `%${q}%`),
+          ilike(patients.telephone, `%${q}%`)
+        )
+      : undefined
+
+    const [lignes, [compte]] = await Promise.all([
+      db
+        .select({
+          id: patients.id,
+          ref: patients.ref,
+          nom: patients.nom,
+          prenom: patients.prenom,
+          telephone: patients.telephone,
+          dateNaissance: patients.dateNaissance,
+          sexe: patients.sexe,
+          pathologie: patients.pathologie,
+          notesMedicales: patients.notesMedicales,
+          montantDuCustom: patients.montantDuCustom,
+          montantConsultations: sql<number>`coalesce((
+            select sum(c.prix_final) from consultations c where c.patient_id = ${patients.id}
+          ), 0)::int`,
+          totalVerse: sql<number>`coalesce((
+            select sum(v.montant) from versements v where v.patient_id = ${patients.id}
+          ), 0)::int`,
+        })
+        .from(patients)
+        .where(filtre)
+        .orderBy(desc(patients.createdAt))
+        .limit(limit)
+        .offset(offset),
+      db.select({ n: count() }).from(patients).where(filtre),
     ])
-    return all.map((p) => {
-      const consults = allConsults.filter((c) => c.patientId === p.id)
-      const vers = allVers.filter((v) => v.patientId === p.id)
-      const montantDuCalc = consults.reduce((s, c) => s + c.prixFinal, 0)
-      const montantDu = p.montantDuCustom ?? montantDuCalc
-      const totalVerse = vers.reduce((s, v) => s + v.montant, 0)
+
+    const rows: PatientListRow[] = lignes.map((p) => {
+      const montantDu = p.montantDuCustom ?? p.montantConsultations
+      const totalVerse = p.totalVerse
       const restant = montantDu - totalVerse
-      const pct = montantDu > 0 ? Math.round((totalVerse / montantDu) * 100) : 0
-      const statut =
-        totalVerse >= montantDu && montantDu > 0 ? "paye" :
-        totalVerse > 0 ? "partiel" : "impaye"
-      return { ...p, montantDu, totalVerse, restant, pct, statut } as typeof p & {
-        montantDu: number; totalVerse: number; restant: number; pct: number
-        statut: "paye" | "partiel" | "impaye"
+      return {
+        id: p.id,
+        ref: p.ref,
+        nom: p.nom,
+        prenom: p.prenom,
+        telephone: p.telephone,
+        dateNaissance: p.dateNaissance,
+        sexe: p.sexe,
+        pathologie: p.pathologie,
+        notesMedicales: p.notesMedicales,
+        montantDu,
+        totalVerse,
+        restant,
+        pct: montantDu > 0 ? Math.round((totalVerse / montantDu) * 100) : 0,
+        statut:
+          totalVerse >= montantDu && montantDu > 0
+            ? "paye"
+            : totalVerse > 0
+            ? "partiel"
+            : "impaye",
+      }
+    })
+
+    return { rows, total: Number(compte?.n ?? 0) }
+  } catch {
+    return { rows: [], total: 0 }
+  }
+}
+
+/** Patients correspondant à une recherche, pour les champs d'auto-complétion. */
+export async function searchPatientsLite(search: string, limit = 8) {
+  try {
+    await requireUser()
+    const q = search.trim()
+    if (q.length < 1) return []
+    return db
+      .select({
+        id: patients.id,
+        prenom: patients.prenom,
+        nom: patients.nom,
+        telephone: patients.telephone,
+        dateNaissance: patients.dateNaissance,
+        sexe: patients.sexe,
+      })
+      .from(patients)
+      .where(
+        or(
+          ilike(patients.nom, `%${q}%`),
+          ilike(patients.prenom, `%${q}%`),
+          ilike(patients.telephone, `%${q}%`)
+        )
+      )
+      .orderBy(patients.nom)
+      .limit(clampLimit(limit))
+  } catch {
+    return []
+  }
+}
+
+export type SuiviPaiementRow = {
+  id: string
+  prenom: string
+  nom: string
+  telephone: string
+  montantDu: number
+  totalVerse: number
+  restant: number
+  pct: number
+  statut: "paye" | "partiel" | "impaye"
+}
+
+/**
+ * Situation de paiement de chaque patient qui doit quelque chose.
+ *
+ * Une seule requête agrégée. La version précédente chargeait les patients, les
+ * consultations ET les versements en entier, puis refiltrait les deux dernières
+ * listes pour chaque patient — un coût en produit patients × écritures.
+ * Les patients sans montant dû sont écartés en SQL : l'écran les masquait déjà.
+ */
+export async function getPatientsWithPayment(): Promise<SuiviPaiementRow[]> {
+  try {
+    const lignes = await db.execute(sql`
+      with par_patient as (
+        select
+          p.id, p.prenom, p.nom, p.telephone, p.created_at,
+          coalesce(p.montant_du_custom, coalesce(c.du, 0))::int as montant_du,
+          coalesce(v.verse, 0)::int                             as total_verse
+        from patients p
+        left join (
+          select patient_id, sum(prix_final) as du from consultations group by patient_id
+        ) c on c.patient_id = p.id
+        left join (
+          select patient_id, sum(montant) as verse from versements group by patient_id
+        ) v on v.patient_id = p.id
+      )
+      select * from par_patient where montant_du > 0 order by created_at desc
+    `)
+
+    const rows = lignes as unknown as {
+      id: string; prenom: string; nom: string; telephone: string
+      montant_du: number; total_verse: number
+    }[]
+
+    return rows.map((p) => {
+      const montantDu = Number(p.montant_du)
+      const totalVerse = Number(p.total_verse)
+      return {
+        id: p.id,
+        prenom: p.prenom,
+        nom: p.nom,
+        telephone: p.telephone,
+        montantDu,
+        totalVerse,
+        restant: montantDu - totalVerse,
+        pct: montantDu > 0 ? Math.round((totalVerse / montantDu) * 100) : 0,
+        statut:
+          totalVerse >= montantDu && montantDu > 0
+            ? "paye"
+            : totalVerse > 0
+            ? "partiel"
+            : "impaye",
       }
     })
   } catch {

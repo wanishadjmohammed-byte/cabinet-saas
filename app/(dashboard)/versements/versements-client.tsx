@@ -1,8 +1,12 @@
 "use client"
 
-import { useState, useTransition } from "react"
+import { useCallback, useState, useTransition } from "react"
 import { useRouter } from "next/navigation"
-import { createVersement, updateVersement, deleteVersement, type VersementFormData } from "@/actions/versements"
+import {
+  createVersement, updateVersement, deleteVersement, getVersementsPage,
+  type VersementFormData,
+} from "@/actions/versements"
+import { PatientPicker, type PatientLite } from "@/components/patients/patient-picker"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -12,24 +16,66 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Textarea } from "@/components/ui/textarea"
+import { LoadMore } from "@/components/ui/load-more"
+import { PAGE_SIZE } from "@/lib/pagination"
 import { formatCurrency, formatDate, today } from "@/lib/utils"
 import { CreditCard, Pencil, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 
-type Patient = { id: string; prenom: string; nom: string; telephone: string }
 type Versement = { id: string; ref: string; date: string; montant: number; mode: string; type: string; notes: string | null
   patient: { prenom: string; nom: string } | null }
 
 const MODE_LABELS: Record<string, string> = { baridi_mob: "Baridi Mob", especes: "Espèces" }
 const TYPE_LABELS: Record<string, string> = { acompte: "Acompte", versement: "Versement", solde: "Solde", total: "Total" }
 
-export function VersementsClient({ versements, patients }: { versements: Versement[]; patients: Patient[] }) {
+const EMPTY_FORM = (): VersementFormData => ({
+  patientId: "", montant: 0, mode: "especes", type: "total", date: today(), notes: null,
+})
+
+export function VersementsClient({
+  versements: initialVersements, total: initialTotal,
+  totalEncaisse: initialEncaisse, totalJour: initialJour,
+}: {
+  versements: Versement[]
+  total: number
+  /** Totaux calculés en base sur tous les versements, pas sur la page affichée. */
+  totalEncaisse: number
+  totalJour: number
+}) {
   const router = useRouter()
   const [isPending, startTransition] = useTransition()
-  const [patientSearch, setPatientSearch] = useState("")
-  const [form, setForm] = useState<VersementFormData>({
-    patientId: "", montant: 0, mode: "especes", type: "total", date: today(), notes: null,
-  })
+  const [patientChoisi, setPatientChoisi] = useState<PatientLite | null>(null)
+  const [form, setForm] = useState<VersementFormData>(EMPTY_FORM)
+
+  const [versements, setVersements] = useState<Versement[]>(initialVersements)
+  const [total, setTotal] = useState(initialTotal)
+  const [totalEncaisse, setTotalEncaisse] = useState(initialEncaisse)
+  const [todayTotal, setTodayTotal] = useState(initialJour)
+  const [chargement, setChargement] = useState(false)
+
+  // Les props ne servent qu'à l'amorçage : après le premier rendu, la liste est
+  // pilotée côté client. Se resynchroniser sur `initialVersements` replierait la
+  // liste à 25 lignes à chaque router.refresh().
+  const charger = useCallback(async (offset: number, limit: number, append: boolean) => {
+    setChargement(true)
+    try {
+      const page = await getVersementsPage({ offset, limit, jour: today() })
+      setVersements((prev) => (append ? [...prev, ...page.rows] : page.rows))
+      setTotal(page.total)
+      setTotalEncaisse(page.totalEncaisse)
+      setTodayTotal(page.totalJour)
+    } catch {
+      toast.error("Impossible de charger les versements")
+    } finally {
+      setChargement(false)
+    }
+  }, [])
+
+  /** Recharge les lignes déjà affichées, pour ne pas replier la liste. */
+  const recharger = useCallback(
+    () => charger(0, Math.min(200, Math.max(PAGE_SIZE, versements.length)), false),
+    [charger, versements.length]
+  )
 
   const [editVersement, setEditVersement] = useState<Versement | null>(null)
   const [editForm, setEditForm] = useState({ montant: 0, mode: "especes" as VersementFormData["mode"], type: "total" as VersementFormData["type"], date: "", notes: "" })
@@ -43,6 +89,7 @@ export function VersementsClient({ versements, patients }: { versements: Verseme
       try {
         await deleteVersement(id)
         toast.success("Versement supprimé")
+        await recharger()
         router.refresh()
       } catch {
         toast.error("Erreur lors de la suppression")
@@ -64,24 +111,12 @@ export function VersementsClient({ versements, patients }: { versements: Verseme
         await updateVersement(editVersement.id, { ...editForm, notes: editForm.notes || null })
         toast.success("Versement mis à jour")
         setEditVersement(null)
+        await recharger()
         router.refresh()
       } catch (err: unknown) {
         toast.error(err instanceof Error ? err.message : "Erreur")
       }
     })
-  }
-
-  const filteredPats = patients.filter((p) => {
-    const q = patientSearch.toLowerCase()
-    return p.nom.toLowerCase().includes(q) || p.prenom.toLowerCase().includes(q)
-  }).slice(0, 5)
-
-  const totalEncaisse = versements.reduce((s, v) => s + v.montant, 0)
-  const todayTotal = versements.filter((v) => v.date === today()).reduce((s, v) => s + v.montant, 0)
-
-  function selectPatient(p: Patient) {
-    setForm((f) => ({ ...f, patientId: p.id }))
-    setPatientSearch(`${p.prenom} ${p.nom}`)
   }
 
   function handleSubmit(e: React.FormEvent) {
@@ -92,8 +127,9 @@ export function VersementsClient({ versements, patients }: { versements: Verseme
       try {
         await createVersement(form)
         toast.success("Versement enregistré")
-        setForm({ patientId: "", montant: 0, mode: "especes", type: "total", date: today(), notes: null })
-        setPatientSearch("")
+        setForm(EMPTY_FORM())
+        setPatientChoisi(null)
+        await recharger()
         router.refresh()
       } catch (err: unknown) {
         toast.error(err instanceof Error ? err.message : "Erreur")
@@ -116,20 +152,11 @@ export function VersementsClient({ versements, patients }: { versements: Verseme
             <form onSubmit={handleSubmit} className="space-y-4">
               <div className="space-y-1.5">
                 <Label>Patient *</Label>
-                <div className="relative">
-                  <Input placeholder="Rechercher un patient…" value={patientSearch}
-                    onChange={(e) => { setPatientSearch(e.target.value); setForm((f) => ({ ...f, patientId: "" })) }} />
-                  {patientSearch && !form.patientId && filteredPats.length > 0 && (
-                    <div className="absolute top-full left-0 right-0 z-10 mt-1 bg-card border border-border rounded-md shadow-lg overflow-hidden">
-                      {filteredPats.map((p) => (
-                        <button key={p.id} type="button" onClick={() => selectPatient(p)}
-                          className="w-full text-left px-3 py-2 text-sm hover:bg-accent">
-                          {p.prenom} {p.nom} <span className="text-xs text-muted-foreground">· {p.telephone}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                <PatientPicker
+                  value={patientChoisi}
+                  onSelect={(p) => { setPatientChoisi(p); setForm((f) => ({ ...f, patientId: p.id })) }}
+                  onClear={() => { setPatientChoisi(null); setForm((f) => ({ ...f, patientId: "" })) }}
+                />
               </div>
 
               <div className="space-y-1.5">
@@ -223,6 +250,15 @@ export function VersementsClient({ versements, patients }: { versements: Verseme
               </TableBody>
             </Table>
           </div>
+
+          <LoadMore
+            affiches={versements.length}
+            total={total}
+            chargement={chargement}
+            libelle="versements"
+            pas={PAGE_SIZE}
+            onPlus={() => charger(versements.length, PAGE_SIZE, true)}
+          />
         </div>
       </div>
 

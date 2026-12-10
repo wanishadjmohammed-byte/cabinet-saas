@@ -1,7 +1,8 @@
-import { getPatientsWithPayment } from "@/actions/patients"
+import { getPatientsPage } from "@/actions/patients"
+import { PAGE_SIZE } from "@/lib/pagination"
 import { PatientsClient } from "./patients-client"
 
 export default async function PatientsPage() {
-  const patients = await getPatientsWithPayment()
-  return <PatientsClient initialPatients={patients} />
+  const { rows, total } = await getPatientsPage({ limit: PAGE_SIZE })
+  return <PatientsClient initialPatients={rows} total={total} />
 }

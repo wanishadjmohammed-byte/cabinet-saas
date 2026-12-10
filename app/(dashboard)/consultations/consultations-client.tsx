@@ -1,13 +1,15 @@
 "use client"
 
-import { useRef, useState, useTransition } from "react"
+import { useCallback, useRef, useState, useTransition } from "react"
 import { useRouter } from "next/navigation"
 import {
   createConsultation,
   updateConsultation,
   deleteConsultation,
+  getConsultationsPage,
   type ConsultationFormData,
 } from "@/actions/consultations"
+import { PatientPicker, type PatientLite } from "@/components/patients/patient-picker"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -19,18 +21,13 @@ import { SheetPreview } from "@/components/print/sheet-preview"
 import { OrdonnanceSheet } from "@/components/print/documents/ordonnance-sheet"
 import { ReportEditor } from "@/components/print/report-editor"
 import { PdfButton } from "@/components/print/pdf-button"
+import { LoadMore } from "@/components/ui/load-more"
+import { PAGE_SIZE } from "@/lib/pagination"
 import { nomFichierSur } from "@/lib/pdf"
 import { formatCurrency, formatDate, today, calcAge } from "@/lib/utils"
 import { Plus, Stethoscope, Pencil, Trash2, Printer, Eye } from "lucide-react"
 import { toast } from "sonner"
 
-type Patient = {
-  id: string
-  prenom: string
-  nom: string
-  telephone: string
-  dateNaissance: string | null
-}
 type Service = { id: string; nom: string; prixStandard: number }
 type Consultation = {
   id: string
@@ -68,12 +65,15 @@ function openOrdonnanceVierge() {
 }
 
 export function ConsultationsClient({
-  consultations,
-  patients,
+  consultations: initialConsultations,
+  total: initialTotal,
+  caTotal: initialCaTotal,
   services,
 }: {
   consultations: Consultation[]
-  patients: Patient[]
+  total: number
+  /** Chiffre d'affaires de TOUTES les consultations, calculé en base. */
+  caTotal: number
   services: Service[]
 }) {
   const router = useRouter()
@@ -83,19 +83,38 @@ export function ConsultationsClient({
   /** Consultation en cours de modification — null en création. */
   const [editing, setEditing] = useState<Consultation | null>(null)
   const [form, setForm] = useState<ConsultationFormData>(EMPTY)
-  const [patientSearch, setPatientSearch] = useState("")
+  const [patientChoisi, setPatientChoisi] = useState<PatientLite | null>(null)
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [apercu, setApercu] = useState<Consultation | null>(null)
   const apercuRef = useRef<HTMLDivElement>(null)
 
-  const filteredPats = patients
-    .filter((p) => {
-      const q = patientSearch.toLowerCase()
-      return p.nom.toLowerCase().includes(q) || p.prenom.toLowerCase().includes(q)
-    })
-    .slice(0, 5)
+  const [consultations, setConsultations] = useState<Consultation[]>(initialConsultations)
+  const [total, setTotal] = useState(initialTotal)
+  const [totalCA, setTotalCA] = useState(initialCaTotal)
+  const [chargement, setChargement] = useState(false)
 
-  const patientChoisi = patients.find((p) => p.id === form.patientId) ?? null
+  // Les props ne servent qu'à l'amorçage : après le premier rendu, la liste est
+  // pilotée côté client. Se resynchroniser sur `initialConsultations` replierait
+  // la liste à 25 lignes à chaque router.refresh().
+  const charger = useCallback(async (offset: number, limit: number, append: boolean) => {
+    setChargement(true)
+    try {
+      const page = await getConsultationsPage({ offset, limit })
+      setConsultations((prev) => (append ? [...prev, ...page.rows] : page.rows))
+      setTotal(page.total)
+      setTotalCA(page.caTotal)
+    } catch {
+      toast.error("Impossible de charger les consultations")
+    } finally {
+      setChargement(false)
+    }
+  }, [])
+
+  /** Recharge les lignes déjà affichées, pour ne pas replier la liste. */
+  const recharger = useCallback(
+    () => charger(0, Math.min(200, Math.max(PAGE_SIZE, consultations.length)), false),
+    [charger, consultations.length]
+  )
 
   /** Patient affiché dans l'aperçu : celui de la consultation modifiée, sinon celui choisi. */
   const patientApercu = editing
@@ -104,12 +123,10 @@ export function ConsultationsClient({
     ? { prenom: patientChoisi.prenom, nom: patientChoisi.nom, dateNaissance: patientChoisi.dateNaissance }
     : null
 
-  const totalCA = consultations.reduce((s, c) => s + c.prixFinal, 0)
-
   function openCreate() {
     setEditing(null)
     setForm({ ...EMPTY, date: today() })
-    setPatientSearch("")
+    setPatientChoisi(null)
     setOpen(true)
   }
 
@@ -124,13 +141,8 @@ export function ConsultationsClient({
       ordonnance: c.ordonnance,
       notesMedicales: c.notesMedicales,
     })
-    setPatientSearch("")
+    setPatientChoisi(null)
     setOpen(true)
-  }
-
-  function selectPatient(p: Patient) {
-    setForm((f) => ({ ...f, patientId: p.id }))
-    setPatientSearch(`${p.prenom} ${p.nom}`)
   }
 
   function selectService(serviceId: string) {
@@ -169,6 +181,7 @@ export function ConsultationsClient({
           })
         }
         setOpen(false)
+        await recharger()
         router.refresh()
       } catch (err: unknown) {
         toast.error(err instanceof Error ? err.message : "Erreur")
@@ -182,6 +195,7 @@ export function ConsultationsClient({
       try {
         await deleteConsultation(id)
         toast.success("Consultation supprimée")
+        await recharger()
         router.refresh()
       } catch {
         toast.error("Suppression impossible — réservée à l'administrateur")
@@ -195,7 +209,7 @@ export function ConsultationsClient({
         <div>
           <h1 className="text-lg font-semibold">Consultations</h1>
           <p className="text-sm text-muted-foreground">
-            {consultations.length} consultation{consultations.length !== 1 ? "s" : ""} ·{" "}
+            {total} consultation{total !== 1 ? "s" : ""} ·{" "}
             <strong>{formatCurrency(totalCA)}</strong>
           </p>
         </div>
@@ -308,6 +322,15 @@ export function ConsultationsClient({
         </Table>
       </div>
 
+      <LoadMore
+        affiches={consultations.length}
+        total={total}
+        chargement={chargement}
+        libelle="consultations"
+        pas={PAGE_SIZE}
+        onPlus={() => charger(consultations.length, PAGE_SIZE, true)}
+      />
+
       {/* ── Formulaire + aperçu en direct ── */}
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-w-5xl max-h-[92vh] overflow-y-auto">
@@ -333,31 +356,11 @@ export function ConsultationsClient({
                 <>
                   <div className="space-y-1.5">
                     <Label>Patient *</Label>
-                    <div className="relative">
-                      <Input
-                        placeholder="Rechercher un patient…"
-                        value={patientSearch}
-                        onChange={(e) => {
-                          setPatientSearch(e.target.value)
-                          setForm((f) => ({ ...f, patientId: "" }))
-                        }}
-                      />
-                      {patientSearch && !form.patientId && filteredPats.length > 0 && (
-                        <div className="absolute top-full left-0 right-0 z-20 mt-1 bg-card border border-border rounded-md shadow-lg overflow-hidden">
-                          {filteredPats.map((p) => (
-                            <button
-                              key={p.id}
-                              type="button"
-                              onClick={() => selectPatient(p)}
-                              className="w-full text-left px-3 py-2 text-sm hover:bg-accent"
-                            >
-                              {p.prenom} {p.nom}{" "}
-                              <span className="text-muted-foreground text-xs">· {p.telephone}</span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
+                    <PatientPicker
+                      value={patientChoisi}
+                      onSelect={(p) => { setPatientChoisi(p); setForm((f) => ({ ...f, patientId: p.id })) }}
+                      onClear={() => { setPatientChoisi(null); setForm((f) => ({ ...f, patientId: "" })) }}
+                    />
                   </div>
 
                   <div className="space-y-1.5">

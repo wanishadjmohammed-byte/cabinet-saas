@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useTransition, useEffect } from "react"
+import { useState, useTransition, useEffect, useRef } from "react"
 import {
   DndContext, DragEndEvent, DragOverlay, DragStartEvent,
   closestCorners, PointerSensor, useSensor, useSensors,
@@ -14,6 +14,7 @@ import {
 } from "@/actions/consultations"
 import { ReportEditor } from "@/components/print/report-editor"
 import { SheetPreview } from "@/components/print/sheet-preview"
+import { usePrintSheet } from "@/components/print/use-print-sheet"
 import { OrdonnanceSheet } from "@/components/print/documents/ordonnance-sheet"
 import { calcAge } from "@/lib/utils"
 import { createVersement, type VersementFormData } from "@/actions/versements"
@@ -314,7 +315,15 @@ function ConsultationModal({
   const [notesMedicales, setNotesMedicales] = useState("")
   /** Colonne de droite : aperçu A5 de l'ordonnance, ou dossier du patient. */
   const [panneau, setPanneau] = useState<"apercu" | "dossier">("apercu")
+  const apercuRef = useRef<HTMLDivElement>(null)
+  const { imprimer, enCours: impression } = usePrintSheet()
   const nom = rdv.patient ? `${rdv.patient.prenom} ${rdv.patient.nom}` : rdv.patientNomLibre ?? "—"
+
+  /** Imprime l'ordonnance affichée, sans passer par l'enregistrement. */
+  function imprimerApercu() {
+    const feuille = apercuRef.current?.querySelector<HTMLElement>(".sheet")
+    if (!imprimer(feuille ?? null, "A5")) toast.error("Aperçu indisponible")
+  }
 
   // Dossier chargé dès l'ouverture : on sait tout de suite si le patient revient.
   const histo = usePatientHistorique(rdv.patient?.id)
@@ -476,18 +485,40 @@ function ConsultationModal({
       </div>
 
       {panneau === "apercu" ? (
-        <div className="rounded-lg bg-neutral-200 p-3">
-          <SheetPreview>
-            <OrdonnanceSheet
-              data={{
-                date: today,
-                patientNom: rdv.patient?.nom ?? splitName(rdv.patientNomLibre).nom,
-                patientPrenom: rdv.patient?.prenom ?? splitName(rdv.patientNomLibre).prenom,
-                age: calcAge(rdv.patient?.dateNaissance) ?? rdv.age,
-                ordonnance,
-              }}
-            />
-          </SheetPreview>
+        <div className="space-y-2">
+          <div ref={apercuRef} className="rounded-lg bg-neutral-200 p-3">
+            <SheetPreview>
+              <OrdonnanceSheet
+                data={{
+                  date: today,
+                  patientNom: rdv.patient?.nom ?? splitName(rdv.patientNomLibre).nom,
+                  patientPrenom: rdv.patient?.prenom ?? splitName(rdv.patientNomLibre).prenom,
+                  age: calcAge(rdv.patient?.dateNaissance) ?? rdv.age,
+                  ordonnance,
+                }}
+              />
+            </SheetPreview>
+          </div>
+
+          {/* Impression immédiate : le médecin remet l'ordonnance au patient
+              sans attendre l'enregistrement de la consultation. */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[11px] text-muted-foreground">
+              {ordonnance.trim()
+                ? "Imprimable tel quel, avant enregistrement."
+                : "Saisissez l'ordonnance pour pouvoir l'imprimer."}
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!ordonnance.trim() || impression}
+              onClick={() => imprimerApercu()}
+            >
+              <Printer className="w-3.5 h-3.5 mr-1.5" />
+              {impression ? "Impression…" : "Imprimer maintenant"}
+            </Button>
+          </div>
         </div>
       ) : (
         <div className="max-h-[70vh] overflow-y-auto pr-0.5">
@@ -619,6 +650,14 @@ function CardDetailModal({ rdv, onClose, onSaved, onLarge }: {
     dossierOuvert ? rdv.patient?.id : null,
     consultation?.id
   )
+  const apercuRef = useRef<HTMLDivElement>(null)
+  const { imprimer, enCours: impression } = usePrintSheet()
+
+  /** Imprime l'ordonnance affichée, modifications en cours comprises. */
+  function imprimerApercu() {
+    const feuille = apercuRef.current?.querySelector<HTMLElement>(".sheet")
+    if (!imprimer(feuille ?? null, "A5")) toast.error("Aperçu indisponible")
+  }
 
   useEffect(() => {
     if (rdv.statut !== "en_consultation" && rdv.statut !== "effectue") return
@@ -889,13 +928,23 @@ function CardDetailModal({ rdv, onClose, onSaved, onLarge }: {
                 <div className="space-y-2">
                   <p className="text-xs font-medium">Ordonnance</p>
                   <ReportEditor rows={10} value={texteOrdonnance} onChange={setTexteOrdonnance} />
-                  <div className="flex justify-end gap-2">
+                  <div className="flex flex-wrap justify-end gap-2">
                     <Button
                       size="sm"
                       variant="outline"
                       onClick={() => { setTexteOrdonnance(consultation.ordonnance ?? ""); setEditionOrdonnance(false) }}
                     >
                       Annuler
+                    </Button>
+                    {/* Imprime le texte à l'écran, modifications non enregistrées comprises. */}
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={!texteOrdonnance.trim() || impression}
+                      onClick={imprimerApercu}
+                    >
+                      <Printer className="w-3.5 h-3.5 mr-1.5" />
+                      {impression ? "Impression…" : "Imprimer"}
                     </Button>
                     <Button size="sm" onClick={enregistrerOrdonnance} disabled={saving}>
                       {saving ? "Enregistrement…" : "Sauvegarder"}
@@ -907,7 +956,7 @@ function CardDetailModal({ rdv, onClose, onSaved, onLarge }: {
                   <p className="mb-2 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
                     Aperçu de l&apos;ordonnance
                   </p>
-                  <div className="rounded-lg bg-neutral-200 p-3">
+                  <div ref={apercuRef} className="rounded-lg bg-neutral-200 p-3">
                     <SheetPreview>
                       <OrdonnanceSheet
                         data={{
@@ -944,9 +993,11 @@ function CardDetailModal({ rdv, onClose, onSaved, onLarge }: {
 // ─── Main Board ───────────────────────────────────────────────────────────────
 
 export function KanbanBoard({
-  rdvs: initialRdvs, services, medecins, today,
+  rdvs: initialRdvs, services, medecins, today, dateAffichee,
 }: {
   rdvs: RdvRow[]; services: Service[]; medecins: Medecin[]; today: string
+  /** Jour montré par le tableau — sert à ignorer les événements des autres jours. */
+  dateAffichee: string
 }) {
   const [rdvs, setRdvs] = useState(initialRdvs)
   const [activeId, setActiveId] = useState<string | null>(null)
@@ -967,17 +1018,44 @@ export function KanbanBoard({
     setRdvs(initialRdvs)
   }, [initialRdvs])
 
-  // Subscribe to Supabase Realtime — refresh whenever rendez_vous changes
+  // Supabase Realtime : on se resynchronise quand un autre poste touche un RDV.
+  //
+  // Deux garde-fous, parce qu'un simple glissement de carte écrit plusieurs fois
+  // (consultation + statut) et que chaque événement déclenchait auparavant un
+  // router.refresh() complet, sur TOUS les postes ouverts :
+  //   — on ignore les changements qui ne concernent pas le jour affiché ;
+  //   — on regroupe les rafales dans un seul rafraîchissement.
+  // Une suppression ne transporte que la clé primaire (sauf REPLICA IDENTITY
+  // FULL) : on ne peut pas en connaître la date, donc on rafraîchit toujours.
   useEffect(() => {
     const supabase = createClient()
+    let minuteur: ReturnType<typeof setTimeout> | null = null
+
+    const planifier = () => {
+      if (minuteur) clearTimeout(minuteur)
+      minuteur = setTimeout(() => router.refresh(), 400)
+    }
+
     const channel = supabase
       .channel("rdv-realtime")
-      .on("postgres_changes", { event: "*", schema: "public", table: "rendez_vous" }, () => {
-        router.refresh()
-      })
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "rendez_vous" },
+        (payload) => {
+          const date =
+            (payload.new as { date?: string } | null)?.date ??
+            (payload.old as { date?: string } | null)?.date
+          if (payload.eventType !== "DELETE" && date && date !== dateAffichee) return
+          planifier()
+        }
+      )
       .subscribe()
-    return () => { supabase.removeChannel(channel) }
-  }, [router])
+
+    return () => {
+      if (minuteur) clearTimeout(minuteur)
+      supabase.removeChannel(channel)
+    }
+  }, [router, dateAffichee])
 
   const grouped = Object.fromEntries(
     COLUMNS.map((col) => [col.id, rdvs.filter((r) => getColumnId(r.statut) === col.id)])

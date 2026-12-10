@@ -2,10 +2,11 @@
 
 import { db } from "@/lib/db"
 import { consultations, patients, versements, couts, rendezVous } from "@/lib/db/schema"
-import { eq, desc } from "drizzle-orm"
+import { eq, desc, sql, count } from "drizzle-orm"
 import { nextRef } from "@/lib/db/nextRef"
 import { requireUser, requireRole, canEditMedical } from "@/lib/auth/guard"
 import { revalidatePath } from "next/cache"
+import { clampLimit, clampOffset, type Page } from "@/lib/pagination"
 import { z } from "zod"
 
 const consultationSchema = z.object({
@@ -53,6 +54,43 @@ export async function getConsultations(limit = 50) {
     })
   } catch {
     return []
+  }
+}
+
+// ─── Liste paginée ────────────────────────────────────────────────────────────
+
+/**
+ * Une tranche de la liste des consultations. `caTotal` additionne le prix final
+ * de TOUTES les consultations, pas de la page : l'en-tête annonçait auparavant
+ * le total des 30 dernières lignes chargées comme s'il s'agissait du total.
+ */
+export async function getConsultationsPage(opts?: {
+  limit?: number
+  offset?: number
+}): Promise<Page<Awaited<ReturnType<typeof getConsultations>>[number]> & { caTotal: number }> {
+  try {
+    await requireUser()
+    const limit = clampLimit(opts?.limit)
+    const offset = clampOffset(opts?.offset)
+
+    const [rows, [agg]] = await Promise.all([
+      db.query.consultations.findMany({
+        with: { patient: true, service: true, medecin: true },
+        orderBy: desc(consultations.createdAt),
+        limit,
+        offset,
+      }),
+      db
+        .select({
+          n: count(),
+          ca: sql<number>`coalesce(sum(${consultations.prixFinal}), 0)::int`,
+        })
+        .from(consultations),
+    ])
+
+    return { rows, total: Number(agg?.n ?? 0), caTotal: Number(agg?.ca ?? 0) }
+  } catch {
+    return { rows: [], total: 0, caTotal: 0 }
   }
 }
 
@@ -108,61 +146,93 @@ export async function getConsultationForPrint(id: string) {
   })
 }
 
+/**
+ * Chiffres du tableau de bord, tous agrégés en SQL.
+ *
+ * La version précédente chargeait cinq tables entières puis recoupait, pour
+ * CHAQUE patient, toutes les consultations et tous les versements en mémoire —
+ * un coût en produit patients × écritures, sur la page d'accueil, à chaque
+ * visite. Ici chaque chiffre est un agrégat, et seules les 5 lignes du top
+ * services traversent le réseau.
+ */
 export async function getDashboardStats() {
   try {
     const today = new Date().toISOString().split("T")[0]
-    const allConsults = await db.query.consultations.findMany()
-    const allVers = await db.query.versements.findMany()
-    const allCouts = await db.query.couts.findMany()
-    const allPatients = await db.query.patients.findMany()
-    const allRdv = await db.query.rendezVous.findMany()
 
-    const caJour = allVers
-      .filter((v) => v.date === today)
-      .reduce((s, v) => s + v.montant, 0)
-    const caTotal = allVers.reduce((s, v) => s + v.montant, 0)
-    const depenses = allCouts.reduce((s, c) => s + c.montant, 0)
-    const benefice = caTotal - depenses
-    const consultationsJour = allConsults.filter((c) => c.date === today).length
-    const rdvEffectues = allRdv.filter((r) => r.statut === "effectue").length
+    const [totaux, paiements, top] = await Promise.all([
+      // Compteurs et sommes globales, en une passe par table.
+      db.execute(sql`
+        select
+          (select coalesce(sum(montant), 0)::int from versements)                        as ca_total,
+          (select coalesce(sum(montant), 0)::int from versements where date = ${today})  as ca_jour,
+          (select coalesce(sum(montant), 0)::int from couts)                             as depenses,
+          (select count(*)::int from consultations where date = ${today})                as consultations_jour,
+          (select count(*)::int from patients)                                           as patients,
+          (select count(*)::int from rendez_vous where statut = 'effectue')              as rdv_effectues
+      `),
 
-    const paye = { count: 0, montant: 0 }
-    const partiel = { count: 0, montant: 0 }
-    const impaye = { count: 0, montant: 0 }
+      // Répartition payé / partiel / impayé : un agrégat par patient, puis un
+      // regroupement — au lieu d'une boucle sur tous les patients.
+      db.execute(sql`
+        with par_patient as (
+          select
+            coalesce(p.montant_du_custom, coalesce(c.du, 0))::int as montant_du,
+            coalesce(v.verse, 0)::int                             as total_verse
+          from patients p
+          left join (
+            select patient_id, sum(prix_final) as du from consultations group by patient_id
+          ) c on c.patient_id = p.id
+          left join (
+            select patient_id, sum(montant) as verse from versements group by patient_id
+          ) v on v.patient_id = p.id
+        )
+        select
+          count(*) filter (where total_verse >= montant_du)::int                      as paye_count,
+          coalesce(sum(montant_du) filter (where total_verse >= montant_du), 0)::int  as paye_montant,
+          count(*) filter (where total_verse > 0 and total_verse < montant_du)::int   as partiel_count,
+          coalesce(sum(total_verse) filter (where total_verse > 0 and total_verse < montant_du), 0)::int as partiel_montant,
+          count(*) filter (where total_verse <= 0)::int                               as impaye_count,
+          coalesce(sum(montant_du) filter (where total_verse <= 0), 0)::int           as impaye_montant
+        from par_patient
+        where montant_du > 0
+      `),
 
-    for (const patient of allPatients) {
-      const pc = allConsults.filter((c) => c.patientId === patient.id)
-      const pv = allVers.filter((v) => v.patientId === patient.id)
-      const montantDu = patient.montantDuCustom ?? pc.reduce((s, c) => s + c.prixFinal, 0)
-      const totalVerse = pv.reduce((s, v) => s + v.montant, 0)
-      if (montantDu === 0) continue
-      if (totalVerse >= montantDu) { paye.count++; paye.montant += montantDu }
-      else if (totalVerse > 0) { partiel.count++; partiel.montant += totalVerse }
-      else { impaye.count++; impaye.montant += montantDu }
-    }
+      // Top 5 services par chiffre d'affaires — trié et limité en base.
+      db.execute(sql`
+        select s.nom as nom, count(*)::int as count, coalesce(sum(c.prix_final), 0)::int as ca
+        from consultations c
+        join services s on s.id = c.service_id
+        where c.service_id is not null
+        group by s.nom
+        order by ca desc
+        limit 5
+      `),
+    ])
 
-    // Top services
-    const allServices = await db.query.services.findMany()
-    const serviceMap = Object.fromEntries(allServices.map((s) => [s.id, s.nom]))
-    const serviceCounts: Record<string, { nom: string; count: number; ca: number }> = {}
-    for (const c of allConsults) {
-      if (!c.serviceId) continue
-      if (!serviceCounts[c.serviceId]) {
-        serviceCounts[c.serviceId] = { nom: serviceMap[c.serviceId] ?? "—", count: 0, ca: 0 }
-      }
-      serviceCounts[c.serviceId].count++
-      serviceCounts[c.serviceId].ca += c.prixFinal
-    }
-    const topServices = Object.values(serviceCounts)
-      .sort((a, b) => b.ca - a.ca)
-      .slice(0, 5)
+    const t = (totaux as unknown as Record<string, number>[])[0] ?? {}
+    const p = (paiements as unknown as Record<string, number>[])[0] ?? {}
+    const services = top as unknown as { nom: string; count: number; ca: number }[]
+
+    const caTotal = Number(t.ca_total ?? 0)
+    const depenses = Number(t.depenses ?? 0)
 
     return {
-      caJour, caTotal, depenses, benefice,
-      consultationsJour, patients: allPatients.length, rdvEffectues,
+      caJour: Number(t.ca_jour ?? 0),
+      caTotal,
+      depenses,
+      benefice: caTotal - depenses,
+      consultationsJour: Number(t.consultations_jour ?? 0),
+      patients: Number(t.patients ?? 0),
+      rdvEffectues: Number(t.rdv_effectues ?? 0),
       tresorerie: caTotal - depenses,
-      paye, partiel, impaye,
-      topServices,
+      paye: { count: Number(p.paye_count ?? 0), montant: Number(p.paye_montant ?? 0) },
+      partiel: { count: Number(p.partiel_count ?? 0), montant: Number(p.partiel_montant ?? 0) },
+      impaye: { count: Number(p.impaye_count ?? 0), montant: Number(p.impaye_montant ?? 0) },
+      topServices: services.map((s) => ({
+        nom: s.nom,
+        count: Number(s.count),
+        ca: Number(s.ca),
+      })),
     }
   } catch {
     return null

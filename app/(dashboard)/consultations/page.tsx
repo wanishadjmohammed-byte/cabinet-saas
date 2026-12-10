@@ -1,13 +1,19 @@
-import { getConsultations } from "@/actions/consultations"
-import { getPatients } from "@/actions/patients"
+import { getConsultationsPage } from "@/actions/consultations"
 import { getActiveServices } from "@/actions/services"
+import { PAGE_SIZE } from "@/lib/pagination"
 import { ConsultationsClient } from "./consultations-client"
 
 export default async function ConsultationsPage() {
-  const [consultations, patients, services] = await Promise.all([
-    getConsultations(30),
-    getPatients(),
+  const [page, services] = await Promise.all([
+    getConsultationsPage({ limit: PAGE_SIZE }),
     getActiveServices(),
   ])
-  return <ConsultationsClient consultations={consultations} patients={patients} services={services} />
+  return (
+    <ConsultationsClient
+      consultations={page.rows}
+      total={page.total}
+      caTotal={page.caTotal}
+      services={services}
+    />
+  )
 }

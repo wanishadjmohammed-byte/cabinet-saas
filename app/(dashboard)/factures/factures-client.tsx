@@ -22,16 +22,9 @@ import { PdfButton } from "@/components/print/pdf-button"
 import { nomFichierSur } from "@/lib/pdf"
 import { formatCurrency, formatDate, calcAge, today } from "@/lib/utils"
 import { Plus, Printer, Pencil, Trash2, Receipt, X, Eye } from "lucide-react"
+import { usePatientSuggestions, type PatientLite } from "@/components/patients/patient-picker"
 import { toast } from "sonner"
 
-type Patient = {
-  id: string
-  prenom: string
-  nom: string
-  telephone: string
-  dateNaissance: string | null
-  sexe: "H" | "F" | null
-}
 type FactureRow = {
   id: string
   numero: string
@@ -64,13 +57,7 @@ function openPrint(id: string) {
   window.open(`/print/facture/${id}`, "_blank", "noopener")
 }
 
-export function FacturesClient({
-  factures,
-  patients,
-}: {
-  factures: FactureRow[]
-  patients: Patient[]
-}) {
+export function FacturesClient({ factures }: { factures: FactureRow[] }) {
   const router = useRouter()
   const [isPending, startTransition] = useTransition()
 
@@ -86,12 +73,11 @@ export function FacturesClient({
   // Le numéro n'est attribué qu'à l'enregistrement : l'aperçu l'annonce.
   const numeroApercu = (editingId && factures.find((f) => f.id === editingId)?.numero) || "à générer"
 
-  const filteredPats = patients
-    .filter((p) => {
-      const q = form.patientNom.toLowerCase()
-      return q.length > 0 && (p.nom.toLowerCase().includes(q) || p.prenom.toLowerCase().includes(q))
-    })
-    .slice(0, 5)
+  // Le champ reste du texte libre : seules les suggestions viennent de la base.
+  const { resultats: filteredPats } = usePatientSuggestions(
+    form.patientNom,
+    showSuggestions && !form.patientId
+  )
 
   function openCreate() {
     setEditingId(null)
@@ -121,7 +107,7 @@ export function FacturesClient({
   }
 
   /** Sélectionner un patient enregistré pré-remplit nom, âge et sexe. */
-  function selectPatient(p: Patient) {
+  function selectPatient(p: PatientLite) {
     const age = calcAge(p.dateNaissance)
     setForm((f) => ({
       ...f,

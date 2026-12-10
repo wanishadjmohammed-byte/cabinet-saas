@@ -1,5 +1,4 @@
 import { getRdv } from "@/actions/rdv"
-import { getPatients } from "@/actions/patients"
 import { getActiveServices } from "@/actions/services"
 import { db } from "@/lib/db"
 import { profiles } from "@/lib/db/schema"
@@ -32,9 +31,10 @@ export default async function RdvPage({
     to = urlTo ?? from
   }
 
-  const [rdvList, patients, services, medecins] = await Promise.all([
+  // La liste des patients n'est plus chargée ici : le champ de sélection
+  // interroge la base à la frappe (voir PatientPicker).
+  const [rdvList, services, medecins] = await Promise.all([
     getRdv({ from, to }),
-    getPatients(),
     getActiveServices(),
     db.query.profiles.findMany({ where: eq(profiles.role, "medecin") }),
   ])
@@ -42,7 +42,6 @@ export default async function RdvPage({
   return (
     <RdvClient
       initialRdv={rdvList}
-      patients={patients}
       services={services}
       medecins={medecins}
       today={today}

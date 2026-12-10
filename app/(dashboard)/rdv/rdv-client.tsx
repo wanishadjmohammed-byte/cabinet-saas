@@ -16,6 +16,7 @@ import {
 } from "lucide-react"
 import { formatDate } from "@/lib/utils"
 import { toast } from "sonner"
+import { PatientPicker, type PatientLite } from "@/components/patients/patient-picker"
 import { KanbanBoard } from "@/components/rdv/kanban-board"
 import { WeekTimeline } from "@/components/rdv/week-timeline"
 
@@ -28,7 +29,6 @@ type RdvRow = {
   patient: { id: string; prenom: string; nom: string; telephone: string; dateNaissance: string | null } | null
   medecin: { nom: string; prenom: string } | null
 }
-type Patient = { id: string; prenom: string; nom: string; telephone: string; dateNaissance: string | null }
 type Service = { id: string; nom: string; prixStandard: number }
 type Medecin = { id: string; nom: string; prenom: string }
 
@@ -74,14 +74,14 @@ const EMPTY_FORM = (date: string): RdvFormData => ({
 
 // ── Main component ────────────────────────────────────────────────────────────
 
-export function RdvClient({ initialRdv, patients, services, medecins, today, from, to, view }: {
-  initialRdv: RdvRow[]; patients: Patient[]; services: Service[]; medecins: Medecin[]
+export function RdvClient({ initialRdv, services, medecins, today, from, to, view }: {
+  initialRdv: RdvRow[]; services: Service[]; medecins: Medecin[]
   today: string; from: string; to: string; view: RdvView
 }) {
   const [open, setOpen] = useState(false)
   const [etape, setEtape] = useState<Etape>("choix")
   const [isPending, startTransition] = useTransition()
-  const [patientSearch, setPatientSearch] = useState("")
+  const [patientChoisi, setPatientChoisi] = useState<PatientLite | null>(null)
   const [customOpen, setCustomOpen] = useState(false)
   const [customFrom, setCustomFrom] = useState(from)
   const [customTo, setCustomTo] = useState(to)
@@ -129,11 +129,6 @@ export function RdvClient({ initialRdv, patients, services, medecins, today, fro
 
   // ── Données dérivées ───────────────────────────────────────────────────────
 
-  const filteredPats = patients.filter((p) => {
-    const q = patientSearch.toLowerCase()
-    return p.nom.toLowerCase().includes(q) || p.prenom.toLowerCase().includes(q)
-  }).slice(0, 5)
-
   const rdvByDate = initialRdv.reduce<Record<string, RdvRow[]>>((acc, r) => {
     if (!acc[r.date]) acc[r.date] = []
     acc[r.date].push(r)
@@ -143,20 +138,18 @@ export function RdvClient({ initialRdv, patients, services, medecins, today, fro
   // Le kanban n'affiche qu'un jour (la date 'from')
   const kanbanRdvs = initialRdv.filter((r) => r.date === from)
 
-  const patientChoisi = patients.find((p) => p.id === form.patientId) ?? null
-
   // ── Handlers ───────────────────────────────────────────────────────────────
 
   function openDialog() {
     setEtape("choix")
     setForm(EMPTY_FORM(view === "kanban" ? from : today))
-    setPatientSearch("")
+    setPatientChoisi(null)
     setOpen(true)
   }
 
-  function selectPatient(p: Patient) {
+  function selectPatient(p: PatientLite) {
+    setPatientChoisi(p)
     setForm((f) => ({ ...f, patientId: p.id, telephone: p.telephone, patientNomLibre: null }))
-    setPatientSearch(`${p.prenom} ${p.nom}`)
   }
 
   function handleStatusChange(id: string, statut: RdvFormData["statut"]) {
@@ -182,7 +175,7 @@ export function RdvClient({ initialRdv, patients, services, medecins, today, fro
         await createRdv(form)
         toast.success("Rendez-vous créé")
         setOpen(false)
-        setPatientSearch("")
+        setPatientChoisi(null)
         setForm(EMPTY_FORM(today))
         router.refresh()
       } catch (err: unknown) {
@@ -348,7 +341,7 @@ export function RdvClient({ initialRdv, patients, services, medecins, today, fro
             <p className="text-sm">Aucun rendez-vous ce jour</p>
           </div>
         ) : (
-          <KanbanBoard rdvs={kanbanRdvs} services={services} medecins={medecins} today={today} />
+          <KanbanBoard rdvs={kanbanRdvs} services={services} medecins={medecins} today={today} dateAffichee={from} />
         )
       )}
 
@@ -450,14 +443,14 @@ export function RdvClient({ initialRdv, patients, services, medecins, today, fro
                 titre="Patient existant"
                 detail="Il est déjà dans la base et revient pour une nouvelle consultation."
                 couleur="#3B82F6"
-                onClick={() => { setForm(EMPTY_FORM(view === "kanban" ? from : today)); setPatientSearch(""); setEtape("existant") }}
+                onClick={() => { setForm(EMPTY_FORM(view === "kanban" ? from : today)); setPatientChoisi(null); setEtape("existant") }}
               />
               <ChoixCard
                 icon={UserPlus}
                 titre="Nouveau patient"
                 detail="Première visite. Le dossier complet sera créé à son arrivée au cabinet."
                 couleur="#10B981"
-                onClick={() => { setForm(EMPTY_FORM(view === "kanban" ? from : today)); setPatientSearch(""); setEtape("nouveau") }}
+                onClick={() => { setForm(EMPTY_FORM(view === "kanban" ? from : today)); setPatientChoisi(null); setEtape("nouveau") }}
               />
             </div>
           ) : (
@@ -474,59 +467,28 @@ export function RdvClient({ initialRdv, patients, services, medecins, today, fro
               {etape === "existant" ? (
                 <div className="space-y-1.5">
                   <Label>Patient *</Label>
-                  {patientChoisi ? (
-                    <div className="flex items-center justify-between gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2">
-                      <div className="min-w-0">
-                        <p className="text-sm font-medium text-emerald-900 truncate">
-                          {patientChoisi.prenom} {patientChoisi.nom}
-                        </p>
-                        <p className="text-xs text-emerald-700">{patientChoisi.telephone}</p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => { setForm((f) => ({ ...f, patientId: null, telephone: null })); setPatientSearch("") }}
-                        className="shrink-0 text-xs text-emerald-800 underline underline-offset-2 hover:text-emerald-900"
-                      >
-                        Changer
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="relative">
-                      <Input
-                        autoFocus
-                        placeholder="Rechercher par nom ou prénom…"
-                        value={patientSearch}
-                        onChange={(e) => setPatientSearch(e.target.value)}
-                      />
-                      {patientSearch && filteredPats.length > 0 && (
-                        <div className="absolute top-full left-0 right-0 z-20 mt-1 bg-card border border-border rounded-md shadow-lg overflow-hidden">
-                          {filteredPats.map((p) => (
-                            <button
-                              key={p.id}
-                              type="button"
-                              className="w-full text-left px-3 py-2 text-sm hover:bg-accent"
-                              onClick={() => selectPatient(p)}
-                            >
-                              {p.prenom} {p.nom}{" "}
-                              <span className="text-muted-foreground text-xs">· {p.telephone}</span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                      {patientSearch && filteredPats.length === 0 && (
-                        <p className="mt-1.5 text-xs text-muted-foreground">
-                          Aucun patient trouvé —{" "}
-                          <button
-                            type="button"
-                            onClick={() => { setForm((f) => ({ ...f, patientNomLibre: patientSearch })); setEtape("nouveau") }}
-                            className="underline underline-offset-2 hover:text-foreground"
-                          >
-                            l&apos;enregistrer comme nouveau patient
-                          </button>
-                        </p>
-                      )}
-                    </div>
-                  )}
+                  <PatientPicker
+                    autoFocus
+                    placeholder="Rechercher par nom ou prénom…"
+                    value={patientChoisi}
+                    onSelect={selectPatient}
+                    onClear={() => {
+                      setPatientChoisi(null)
+                      setForm((f) => ({ ...f, patientId: null, telephone: null }))
+                    }}
+                    onAucunResultat={(recherche) => (
+                      <p className="text-xs text-muted-foreground">
+                        Aucun patient trouvé &mdash;{" "}
+                        <button
+                          type="button"
+                          onClick={() => { setForm((f) => ({ ...f, patientNomLibre: recherche })); setEtape("nouveau") }}
+                          className="underline underline-offset-2 hover:text-foreground"
+                        >
+                          l&apos;enregistrer comme nouveau patient
+                        </button>
+                      </p>
+                    )}
+                  />
                 </div>
               ) : (
                 <>
