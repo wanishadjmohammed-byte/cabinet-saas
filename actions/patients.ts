@@ -262,11 +262,16 @@ export async function getPatientsPage(opts?: {
           pathologie: patients.pathologie,
           notesMedicales: patients.notesMedicales,
           montantDuCustom: patients.montantDuCustom,
+          // La référence au patient est écrite en toutes lettres, qualifiée par
+          // la table. Interpolée (`${patients.id}`), Drizzle la rend en `"id"`
+          // tout court : dans la sous-requête, Postgres la résout alors en
+          // `c.id` / `v.id` — l'id de la consultation ou du versement — et
+          // chaque total tombe à 0.
           montantConsultations: sql<number>`coalesce((
-            select sum(c.prix_final) from consultations c where c.patient_id = ${patients.id}
+            select sum(c.prix_final) from consultations c where c.patient_id = "patients"."id"
           ), 0)::int`,
           totalVerse: sql<number>`coalesce((
-            select sum(v.montant) from versements v where v.patient_id = ${patients.id}
+            select sum(v.montant) from versements v where v.patient_id = "patients"."id"
           ), 0)::int`,
         })
         .from(patients)
