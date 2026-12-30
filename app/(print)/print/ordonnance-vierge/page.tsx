@@ -10,7 +10,7 @@ export default function OrdonnanceViergePrintPage() {
     <>
       <style>{`@page { size: A5 portrait; margin: 0; }`}</style>
 
-      <PrintToolbar title="Ordonnance vierge" pdfName="Ordonnance-vierge" />
+      <PrintToolbar title="Ordonnance vierge" pdfName="Ordonnance-vierge" viaPdf />
 
       <OrdonnanceSheet
         data={{

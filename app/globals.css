@@ -107,6 +107,36 @@
   min-height: 297mm;
 }
 
+/* Ordonnance sur plusieurs feuilles A5 : espacées à l'écran, une par page à
+   l'impression. */
+.sheet-pile > .sheet + .sheet {
+  margin-top: 6mm;
+}
+
+@media print {
+  .sheet-pile > .sheet + .sheet {
+    margin-top: 0 !important;
+    break-before: page;
+  }
+}
+
+/* html2canvas mesure la ligne de base du texte avec une image témoin posée dans
+   <body>. Le `img { display: block }` de Tailwind fausse cette mesure : tout le
+   texte du PDF descend de quelques pixels et le bas des noms est rogné. */
+body > div[style*="visibility: hidden"] > img[width="1"][height="1"] {
+  display: inline !important;
+}
+
+/* Copie invisible du texte, à la largeur réelle, pour calculer les pages. */
+.ordonnance-mesure {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
 /* Filigrane : le logo du cabinet, très atténué, derrière le contenu. */
 .watermark {
   position: absolute;

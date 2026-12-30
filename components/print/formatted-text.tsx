@@ -12,7 +12,7 @@ import { PRINT_COLORS } from "@/lib/cabinet"
  *   (ligne vide)               → respiration
  */
 
-type Block =
+export type Block =
   | { kind: "heading"; text: string }
   | { kind: "subheading"; text: string }
   | { kind: "bullet"; text: string; level: 1 | 2 }
@@ -68,7 +68,11 @@ export function parseBlocks(source: string): Block[] {
 }
 
 export function FormattedText({ source, color }: { source: string; color?: string }) {
-  const blocks = parseBlocks(source)
+  return <FormattedBlocks blocks={parseBlocks(source)} color={color} />
+}
+
+/** Même rendu, à partir de blocs déjà analysés (feuilles découpées en pages). */
+export function FormattedBlocks({ blocks, color }: { blocks: Block[]; color?: string }) {
   const accent = color ?? PRINT_COLORS.bleu
 
   return (

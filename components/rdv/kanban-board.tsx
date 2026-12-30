@@ -15,6 +15,7 @@ import {
 import { ReportEditor } from "@/components/print/report-editor"
 import { SheetPreview } from "@/components/print/sheet-preview"
 import { usePrintSheet } from "@/components/print/use-print-sheet"
+import { feuillesDans } from "@/lib/pdf"
 import { OrdonnanceSheet } from "@/components/print/documents/ordonnance-sheet"
 import { calcAge } from "@/lib/utils"
 import { createVersement, type VersementFormData } from "@/actions/versements"
@@ -320,9 +321,13 @@ function ConsultationModal({
   const nom = rdv.patient ? `${rdv.patient.prenom} ${rdv.patient.nom}` : rdv.patientNomLibre ?? "—"
 
   /** Imprime l'ordonnance affichée, sans passer par l'enregistrement. */
-  function imprimerApercu() {
-    const feuille = apercuRef.current?.querySelector<HTMLElement>(".sheet")
-    if (!imprimer(feuille ?? null, "A5")) toast.error("Aperçu indisponible")
+  async function imprimerApercu() {
+    try {
+      const ok = await imprimer(feuillesDans(apercuRef.current))
+      if (!ok) toast.error("Aperçu indisponible")
+    } catch {
+      toast.error("Impossible de préparer l'impression")
+    }
   }
 
   // Dossier chargé dès l'ouverture : on sait tout de suite si le patient revient.
@@ -654,9 +659,13 @@ function CardDetailModal({ rdv, onClose, onSaved, onLarge }: {
   const { imprimer, enCours: impression } = usePrintSheet()
 
   /** Imprime l'ordonnance affichée, modifications en cours comprises. */
-  function imprimerApercu() {
-    const feuille = apercuRef.current?.querySelector<HTMLElement>(".sheet")
-    if (!imprimer(feuille ?? null, "A5")) toast.error("Aperçu indisponible")
+  async function imprimerApercu() {
+    try {
+      const ok = await imprimer(feuillesDans(apercuRef.current))
+      if (!ok) toast.error("Aperçu indisponible")
+    } catch {
+      toast.error("Impossible de préparer l'impression")
+    }
   }
 
   useEffect(() => {

@@ -24,6 +24,7 @@ export default async function OrdonnancePrintPage({
       <PrintToolbar
         title={`Ordonnance — ${p?.prenom ?? ""} ${p?.nom ?? ""} · ${consultation.ref}`}
         pdfName={nomFichierSur("Ordonnance", p?.nom, p?.prenom, consultation.date)}
+        viaPdf
       />
 
       <OrdonnanceSheet

@@ -1,9 +1,9 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { Printer, ArrowLeft, Download, Loader2 } from "lucide-react"
 import { useRouter } from "next/navigation"
-import { telechargerFeuillePdf } from "@/lib/pdf"
+import { feuillesDans, imprimerFeuillesPdf, telechargerFeuillePdf } from "@/lib/pdf"
 import { toast } from "sonner"
 
 /**
@@ -14,15 +14,31 @@ export function PrintToolbar({
   title,
   pdfName,
   autoPrint = true,
+  viaPdf = false,
 }: {
   title: string
   pdfName: string
   autoPrint?: boolean
+  /** Imprime un PDF A5 : ni marges ni en-tête ajoutés par le navigateur. */
+  viaPdf?: boolean
 }) {
   const fired = useRef(false)
   const router = useRouter()
   const [ready, setReady] = useState(false)
   const [pdfEnCours, setPdfEnCours] = useState(false)
+  const [impression, setImpression] = useState(false)
+
+  const imprimer = useCallback(async () => {
+    if (!viaPdf) return window.print()
+    setImpression(true)
+    try {
+      if (!(await imprimerFeuillesPdf(feuillesDans(document)))) window.print()
+    } catch {
+      toast.error("Impossible de préparer l'impression")
+    } finally {
+      setImpression(false)
+    }
+  }, [viaPdf])
 
   useEffect(() => {
     setReady(true)
@@ -32,7 +48,7 @@ export function PrintToolbar({
     // Attendre le filigrane et les polices, sinon l'aperçu sort à moitié vide.
     let cancelled = false
     const go = () => {
-      if (!cancelled) window.print()
+      if (!cancelled) void imprimer()
     }
     const fonts = document.fonts?.ready ?? Promise.resolve()
     Promise.all([fonts, waitForImages()]).then(() => setTimeout(go, 150))
@@ -40,14 +56,14 @@ export function PrintToolbar({
     return () => {
       cancelled = true
     }
-  }, [autoPrint])
+  }, [autoPrint, imprimer])
 
   async function telecharger() {
-    const feuille = document.querySelector<HTMLElement>(".sheet")
-    if (!feuille) return
+    const feuilles = feuillesDans(document)
+    if (!feuilles.length) return
     setPdfEnCours(true)
     try {
-      await telechargerFeuillePdf(feuille, pdfName)
+      await telechargerFeuillePdf(feuilles, pdfName)
     } catch {
       toast.error("Impossible de générer le PDF")
     } finally {
@@ -82,11 +98,11 @@ export function PrintToolbar({
 
         <button
           type="button"
-          onClick={() => window.print()}
-          disabled={!ready}
+          onClick={() => void imprimer()}
+          disabled={!ready || impression}
           className="flex items-center gap-2 rounded-md bg-neutral-900 px-3.5 py-1.5 text-sm font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
         >
-          <Printer className="h-4 w-4" />
+          {impression ? <Loader2 className="h-4 w-4 animate-spin" /> : <Printer className="h-4 w-4" />}
           Imprimer
         </button>
       </div>

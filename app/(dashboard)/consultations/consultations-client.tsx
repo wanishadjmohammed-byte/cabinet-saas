@@ -23,7 +23,7 @@ import { ReportEditor } from "@/components/print/report-editor"
 import { PdfButton } from "@/components/print/pdf-button"
 import { LoadMore } from "@/components/ui/load-more"
 import { PAGE_SIZE } from "@/lib/pagination"
-import { nomFichierSur } from "@/lib/pdf"
+import { feuillesDans, nomFichierSur } from "@/lib/pdf"
 import { formatCurrency, formatDate, today, calcAge } from "@/lib/utils"
 import { Plus, Stethoscope, Pencil, Trash2, Printer, Eye } from "lucide-react"
 import { toast } from "sonner"
@@ -525,7 +525,7 @@ export function ConsultationsClient({
                   Modifier
                 </Button>
                 <PdfButton
-                  getSheet={() => apercuRef.current?.querySelector<HTMLElement>(".sheet") ?? null}
+                  getSheet={() => feuillesDans(apercuRef.current)}
                   nomFichier={nomFichierSur(
                     "Ordonnance",
                     apercu.patient?.nom,

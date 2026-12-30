@@ -8,14 +8,14 @@ import { toast } from "sonner"
 
 /**
  * Télécharge en PDF la feuille rendue dans un aperçu intégré.
- * `getSheet` doit renvoyer l'élément `.sheet` affiché.
+ * `getSheet` doit renvoyer l'élément `.sheet` affiché, ou toutes ses feuilles.
  */
 export function PdfButton({
   getSheet,
   nomFichier,
   label = "PDF",
 }: {
-  getSheet: () => HTMLElement | null
+  getSheet: () => HTMLElement | HTMLElement[] | null
   nomFichier: string
   label?: string
 }) {
@@ -23,7 +23,7 @@ export function PdfButton({
 
   async function telecharger() {
     const feuille = getSheet()
-    if (!feuille) {
+    if (!feuille || (Array.isArray(feuille) && !feuille.length)) {
       toast.error("Aperçu indisponible")
       return
     }
